@@ -258,6 +258,22 @@ func _build_footer(box: Node) -> void:
 	leave.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	leave.pressed.connect(Net.quit_session)
 	row.add_child(leave)
+	if multiplayer.is_server():
+		var fill := Button.new()
+		fill.text = "Fill with bots"
+		fill.tooltip_text = "Put a bot in every open slot."
+		fill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		fill.pressed.connect(Net.fill_bots)
+		row.add_child(fill)
+		var clear := Button.new()
+		clear.text = "Clear bots"
+		clear.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		clear.pressed.connect(Net.clear_bots)
+		row.add_child(clear)
+	else:
+		var wait := Style.label("Waiting for the host to start the match...", 14, Style.ACCENT.lightened(0.2))
+		wait.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(wait)
 	if Net.lobby_id != 0:
 		var invite := Button.new()
 		invite.text = "Invite friends"

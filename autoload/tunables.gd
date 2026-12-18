@@ -15,7 +15,10 @@ const YELL_WINDOW_MS := 300  # "moment of hit" = loudest voice in this window
 const HEAR_RANGE := 24.0     # proximity voice cut-off, world units
 
 # --- Maps --------------------------------------------------------------------
-const BASE_DEPTH := 13.0     # paved base strip at each end of the single lane
+## Both maps are drawn up in their original, smaller coordinates and enlarged
+## by this factor (see _s and _r). Path widths and tower offsets are not scaled.
+const MAP_SCALE := 1.4
+const BASE_DEPTH := 13.0 * MAP_SCALE   # paved base strip at each end of the single lane
 
 ## Built in _init. Each map is a Dictionary:
 ##   rects   walkable Rect2s in (x, z)
@@ -50,7 +53,8 @@ const FOUNTAIN_REGEN := 0.15      # share of max hp per second when calm at the 
 # --- Fog of war ----------------------------------------------------------------
 ## How far each kind of unit sees. Enemy heroes and minions outside every
 ## allied unit's sight are hidden; towers and cores are always shown.
-const SIGHT := {"hero": 16.0, "minion": 9.0, "tower": 13.0, "core": 13.0}
+## "shot" is a hero's projectile in flight: it lights up what it passes.
+const SIGHT := {"hero": 16.0, "minion": 9.0, "tower": 15.0, "core": 13.0, "shot": 6.0}
 const FOG_MAX_EYES := 64
 
 ## Each hero has four abilities, on Q, W, E and R (the ultimate).
@@ -232,7 +236,7 @@ func item_text(index: int) -> String:
 
 # --- Minions / structures ------------------------------------------------------
 const WAVE_INTERVAL := 20.0
-const WAVE_SIZE := 3
+const WAVE_SIZE := 5
 const MINION_HP := 150.0
 const MINION_SPEED := 3.5
 const MINION_DMG := 12.0
@@ -240,7 +244,9 @@ const MINION_CD := 1.0
 const MINION_RANGE := 1.6
 const MINION_AGGRO := 7.0
 const TOWER_HP := 1600.0
-const TOWER_RANGE := 9.0
+## Longer than any hero's basic attack reaches a tower from (its "range" plus
+## the tower's radius), so a tower can always answer a hero shooting at it.
+const TOWER_RANGE := 12.0
 ## A tower holds a beam on one target. Its damage per second climbs from
 ## TOWER_DPS to TOWER_DPS_MAX over TOWER_RAMP seconds on the same target,
 ## and starts over when the beam moves to someone else.
@@ -282,23 +288,33 @@ static func _v(x: float, z: float) -> Vector3:
 	return Vector3(x, 0.0, z)
 
 
+## A map point given in design coordinates, enlarged by MAP_SCALE.
+static func _s(x: float, z: float) -> Vector3:
+	return Vector3(x * MAP_SCALE, 0.0, z * MAP_SCALE)
+
+
+## A map rectangle given in design coordinates, enlarged by MAP_SCALE.
+static func _r(x: float, z: float, w: float, d: float) -> Rect2:
+	return Rect2(x * MAP_SCALE, z * MAP_SCALE, w * MAP_SCALE, d * MAP_SCALE)
+
+
 ## One straight lane along X with a base at each end.
 func _single_lane() -> Dictionary:
 	return {
-		"name": "Single Lane", "style": "straight", "half_len": 44.0, "half_wid": 10.0,
-		"rects": [Rect2(-44, -10, 88, 20)],
+		"name": "Single Lane", "style": "straight", "half_len": 44.0 * MAP_SCALE, "half_wid": 10.0 * MAP_SCALE,
+		"rects": [_r(-44, -10, 88, 20)],
 		"paths": [],
-		"bases": [Rect2(-44, -10, BASE_DEPTH, 20), Rect2(44 - BASE_DEPTH, -10, BASE_DEPTH, 20)],
-		"lanes": [[_v(-25, 0), _v(25, 0)]],
-		"river": {"pts": [_v(0, -10), _v(0, 10)], "half": 3.0},
-		"cores": [_v(-36, 0), _v(36, 0)],
-		"spawns": [_v(-42, 0), _v(42, 0)],
+		"bases": [_r(-44, -10, 13, 20), _r(31, -10, 13, 20)],
+		"lanes": [[_s(-25, 0), _s(25, 0)]],
+		"river": {"pts": [_s(0, -10), _s(0, 10)], "half": 3.0},
+		"cores": [_s(-36, 0), _s(36, 0)],
+		"spawns": [_s(-42, 0), _s(42, 0)],
 		"towers": [
-			{"team": 0, "lane": 0, "tier": 0, "pos": _v(-22, 0)},
-			{"team": 1, "lane": 0, "tier": 0, "pos": _v(22, 0)},
+			{"team": 0, "lane": 0, "tier": 0, "pos": _s(-22, 0)},
+			{"team": 1, "lane": 0, "tier": 0, "pos": _s(22, 0)},
 		],
 		"nodes": [],
-		"camps": [{"pos": _v(0, -8), "size": "small"}, {"pos": _v(0, 8), "size": "small"}],
+		"camps": [{"pos": _s(0, -8), "size": "small"}, {"pos": _s(0, 8), "size": "small"}],
 		"blocked": [],
 	}
 
@@ -308,10 +324,10 @@ func _single_lane() -> Dictionary:
 ## corner, a river crosses on the other diagonal and jungle paths link the
 ## lanes in between. The layout is point-symmetric about the centre.
 func _three_lanes() -> Dictionary:
-	var top := [_v(-40, 26), _v(-40, -40), _v(26, -40)]
-	var mid := [_v(-28, 28), _v(28, -28)]
-	var bot := [_v(-26, 40), _v(40, 40), _v(40, -26)]
-	var river := [_v(-40, -40), _v(40, 40)]
+	var top := [_s(-40, 26), _s(-40, -40), _s(26, -40)]
+	var mid := [_s(-28, 28), _s(28, -28)]
+	var bot := [_s(-26, 40), _s(40, 40), _s(40, -26)]
+	var river := [_s(-40, -40), _s(40, 40)]
 	var paths := [
 		{"pts": top, "half": 5.0, "kind": "lane"},
 		{"pts": mid, "half": 5.0, "kind": "lane"},
@@ -319,8 +335,8 @@ func _three_lanes() -> Dictionary:
 		{"pts": river, "half": 4.0, "kind": "river"},
 	]
 	# Jungle paths from the middle of each side-lane leg to the middle lane.
-	var jungle := [[_v(-40, -8), _v(-14, 14)], [_v(8, 40), _v(-14, 14)]]
-	var nodes := [_v(0, 0), _v(-40, -40), _v(40, 40)]
+	var jungle := [[_s(-40, -8), _s(-14, 14)], [_s(8, 40), _s(-14, 14)]]
+	var nodes := [_s(0, 0), _s(-40, -40), _s(40, 40)]
 	for team_sign in [1.0, -1.0]:
 		for j in jungle:
 			paths.append({"pts": [j[0] * team_sign, j[1] * team_sign], "half": 3.0, "kind": "jungle"})
@@ -328,35 +344,35 @@ func _three_lanes() -> Dictionary:
 		nodes.append(jungle[0][1] * team_sign)
 		for start in [top[0], mid[0], bot[0]]:
 			nodes.append(start * team_sign)
-	# Team 0's towers, set just off the centre of each lane; team 1 mirrors them.
+	# Team 0's towers, each a fixed step off the centre of its lane; team 1 mirrors them.
 	var towers := []
 	var blue := [
-		[0, 1, _v(-42.5, 12)], [0, 0, _v(-42.5, -16)],
-		[1, 1, _v(-17.2, 20.8)], [1, 0, _v(-7.2, 10.8)],
-		[2, 1, _v(-12, 42.5)], [2, 0, _v(16, 42.5)],
+		[0, 1, _s(-40, 12) + _v(-2.5, 0)], [0, 0, _s(-40, -16) + _v(-2.5, 0)],
+		[1, 1, _s(-19, 19) + _v(1.8, 1.8)], [1, 0, _s(-9, 9) + _v(1.8, 1.8)],
+		[2, 1, _s(-12, 40) + _v(0, 2.5)], [2, 0, _s(16, 40) + _v(0, 2.5)],
 	]
 	for t in blue:
 		towers.append({"team": 0, "lane": t[0], "tier": t[1], "pos": t[2]})
 		towers.append({"team": 1, "lane": 2 - t[0], "tier": t[1], "pos": -t[2]})
-	var bases := [Rect2(-50, 24, 26, 26), Rect2(24, -50, 26, 26)]
+	var bases := [_r(-50, 24, 26, 26), _r(24, -50, 26, 26)]
 	return {
-		"name": "Three Lanes", "style": "square", "half_len": 50.0, "half_wid": 50.0,
+		"name": "Three Lanes", "style": "square", "half_len": 50.0 * MAP_SCALE, "half_wid": 50.0 * MAP_SCALE,
 		"rects": bases,
 		"paths": paths,
 		"bases": bases,
 		"lanes": [top, mid, bot],
 		"river": {"pts": river, "half": 4.0},
-		"cores": [_v(-40, 40), _v(40, -40)],
-		"spawns": [_v(-46, 46), _v(46, -46)],
+		"cores": [_s(-40, 40), _s(40, -40)],
+		"spawns": [_s(-46, 46), _s(46, -46)],
 		"towers": towers,
 		"nodes": nodes,
 		# A Grumbler halfway along each jungle path, a Howler in each arm of the river.
 		"camps": [
-			{"pos": _v(-27, 3), "size": "small"}, {"pos": _v(-3, 27), "size": "small"},
-			{"pos": _v(27, -3), "size": "small"}, {"pos": _v(3, -27), "size": "small"},
-			{"pos": _v(-20, -20), "size": "big"}, {"pos": _v(20, 20), "size": "big"},
+			{"pos": _s(-27, 3), "size": "small"}, {"pos": _s(-3, 27), "size": "small"},
+			{"pos": _s(27, -3), "size": "small"}, {"pos": _s(3, -27), "size": "small"},
+			{"pos": _s(-20, -20), "size": "big"}, {"pos": _s(20, 20), "size": "big"},
 		],
-		"blocked": [_v(-25, -12), _v(25, 12), _v(-5, -25)],
+		"blocked": [_s(-25, -12), _s(25, 12), _s(-5, -25)],
 	}
 
 

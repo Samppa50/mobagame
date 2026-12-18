@@ -4,6 +4,8 @@ extends Unit
 ## A bot's hero (negative peer_id) is ordered about by a BotBrain on the host instead.
 ## Stats and the Q/W kit come from Tune.HEROES (picked in the lobby).
 
+const MODELS := "res://models/heroes/%s.glb"
+
 var def := {}
 var cds := [0.0, 0.0, 0.0, 0.0]  # cooldown left on Q, W, E, R
 var buff := {}:           # replicated: summed stats of the temporary buffs on this hero
@@ -19,6 +21,7 @@ var gold := 0
 var kills := 0
 var deaths := 0
 var cs := 0               # minions killed
+var streak := 0           # host: hero kills since this hero last died
 var xp := 0.0             # progress toward the next level
 var level := 1:           # replicated; raises health, attack damage and ability power
 	set(value):
@@ -48,9 +51,7 @@ var mana := 0.0           # replicated; spent by abilities
 # Host-only state.
 var _path := []           # waypoints still to walk
 var _repath := 0.0
-var _part: Node3D         # signature gear that animates on attack / cast
-var _fists := []
-var _punch := 0
+var _punch := 0           # attacks so far, to alternate hands
 var _calm := 0.0          # host: seconds since this hero last dealt or took damage
 var _target: Unit = null
 var _voice: AudioStreamPlayer3D
@@ -70,6 +71,7 @@ func _configure() -> void:
 	radius = 0.7
 	mobile = true
 	bar_height = 3.3
+	bar_size = Vector2(2.6, 0.3)
 	_build_look()
 	var label := Label3D.new()
 	_title = str(Net.players.get(peer_id, {}).get("name", "Player"))
@@ -90,217 +92,74 @@ func _configure() -> void:
 	add_child(label)
 
 
-## Each hero gets a distinct silhouette: team-coloured body, accent-coloured gear.
+## Each hero is a model from models/heroes, wearing the hero's accent colour.
 func _build_look() -> void:
-	var body_color := Tune.team_color(team)
-	var accent: Color = def["accent"]
-	var capsule := CapsuleMesh.new()
-	var head := SphereMesh.new()
-	head.radius = 0.38
-	head.height = 0.76
-	match def["shape"]:
-		"tank":
-			radius = 0.9
-			capsule.radius = 0.85
-			capsule.height = 2.1
-			add_body(capsule, 1.05, body_color)
-			add_body(head, 2.35, body_color.lightened(0.25))
-			var plate := BoxMesh.new()
-			plate.size = Vector3(2.3, 0.45, 1.0)
-			add_body(plate, 1.75, accent)
-			var fist := SphereMesh.new()
-			fist.radius = 0.42
-			fist.height = 0.84
-			for x in [-1.15, 1.15]:
-				var f := add_body(fist, 0.95, accent)
-				f.position.x = x
-				_fists.append(f)
-		"sniper":
-			capsule.radius = 0.42
-			capsule.height = 2.5
-			add_body(capsule, 1.25, body_color)
-			add_body(head, 2.75, body_color.lightened(0.25))
-			var barrel := CylinderMesh.new()
-			barrel.top_radius = 0.09
-			barrel.bottom_radius = 0.13
-			barrel.height = 2.4
-			var gun := add_body(barrel, 1.7, accent)
-			gun.rotation_degrees.x = -90.0
-			gun.position.x = 0.4
-			gun.position.z = -0.7
-			_part = gun
-			var hood := CylinderMesh.new()
-			hood.top_radius = 0.0
-			hood.bottom_radius = 0.55
-			hood.height = 0.7
-			add_body(hood, 3.2, accent)
-		"healer":
-			capsule.radius = 0.55
-			capsule.height = 2.1
-			add_body(capsule, 1.05, body_color)
-			add_body(head, 2.4, body_color.lightened(0.25))
-			var halo := TorusMesh.new()
-			halo.inner_radius = 0.42
-			halo.outer_radius = 0.56
-			_part = add_body(halo, 3.05, accent, 2.0)
-			var robe := CylinderMesh.new()
-			robe.top_radius = 0.55
-			robe.bottom_radius = 0.95
-			robe.height = 1.0
-			add_body(robe, 0.5, accent.darkened(0.2))
-		"skirmisher":
-			# Low and lean, with a claw on each side and two pointed ears.
-			capsule.radius = 0.5
-			capsule.height = 1.9
-			add_body(capsule, 0.95, body_color)
-			add_body(head, 2.1, body_color.lightened(0.25))
-			var ear := CylinderMesh.new()
-			ear.top_radius = 0.0
-			ear.bottom_radius = 0.16
-			ear.height = 0.5
-			var claw := PrismMesh.new()
-			claw.size = Vector3(0.22, 1.1, 0.5)
-			for x in [-1.0, 1.0]:
-				var e := add_body(ear, 2.6, accent)
-				e.position.x = x * 0.24
-				var c := add_body(claw, 1.1, accent, 0.6)
-				c.position.x = x * 0.8
-				c.position.z = -0.45
-				c.rotation_degrees.x = -90.0
-				_fists.append(c)
-		"drummer":
-			# A big drum carried in front and a stick in each hand.
-			capsule.radius = 0.6
-			capsule.height = 2.1
-			add_body(capsule, 1.05, body_color)
-			add_body(head, 2.4, body_color.lightened(0.25))
-			var drum := CylinderMesh.new()
-			drum.top_radius = 0.7
-			drum.bottom_radius = 0.7
-			drum.height = 0.55
-			var shell := add_body(drum, 1.25, accent)
-			shell.position.z = -0.9
-			var skin := CylinderMesh.new()
-			skin.top_radius = 0.62
-			skin.bottom_radius = 0.62
-			skin.height = 0.06
-			_part = add_body(skin, 1.55, Color(0.95, 0.92, 0.8))
-			_part.position.z = -0.9
-			var stick := CylinderMesh.new()
-			stick.top_radius = 0.07
-			stick.bottom_radius = 0.05
-			stick.height = 0.9
-			for x in [-0.45, 0.45]:
-				var s := add_body(stick, 2.0, accent.lightened(0.4))
-				s.position.x = x
-				s.position.z = -0.8
-				s.rotation_degrees.x = -35.0
-				_fists.append(s)
-		"warden":
-			# Broad, with a tall shield held forward and a crest on the helm.
-			radius = 0.8
-			capsule.radius = 0.7
-			capsule.height = 2.2
-			add_body(capsule, 1.1, body_color)
-			add_body(head, 2.5, body_color.lightened(0.25))
-			var slab := BoxMesh.new()
-			slab.size = Vector3(1.5, 1.9, 0.18)
-			_part = add_body(slab, 1.2, accent)
-			_part.position.z = -0.85
-			var boss := SphereMesh.new()
-			boss.radius = 0.28
-			boss.height = 0.4
-			var stud := add_body(boss, 1.2, accent.lightened(0.5), 1.0)
-			stud.position.z = -0.97
-			var crest := BoxMesh.new()
-			crest.size = Vector3(0.12, 0.45, 0.8)
-			add_body(crest, 3.0, accent)
-		"wraith":
-			# A thin, tapering figure with a wide collar and an orb overhead.
-			capsule.radius = 0.4
-			capsule.height = 1.6
-			add_body(capsule, 1.9, body_color)
-			add_body(head, 2.95, body_color.lightened(0.25))
-			var shroud := CylinderMesh.new()
-			shroud.top_radius = 0.45
-			shroud.bottom_radius = 0.05
-			shroud.height = 1.4
-			add_body(shroud, 0.75, body_color.darkened(0.25))
-			var collar := CylinderMesh.new()
-			collar.top_radius = 0.75
-			collar.bottom_radius = 0.3
-			collar.height = 0.35
-			add_body(collar, 2.45, accent)
-			var orb := SphereMesh.new()
-			orb.radius = 0.24
-			orb.height = 0.48
-			_part = add_body(orb, 3.7, accent, 3.0)
-		_:
-			capsule.radius = 0.6
-			capsule.height = 2.2
-			add_body(capsule, 1.1, body_color)
-			add_body(head, 2.5, body_color.lightened(0.25))
-			var horn := CylinderMesh.new()
-			horn.top_radius = 0.55
-			horn.bottom_radius = 0.12
-			horn.height = 1.0
-			var megaphone := add_body(horn, 1.6, accent)
-			megaphone.rotation_degrees.x = -90.0
-			megaphone.position.z = -0.85
-			_part = megaphone
-			var ring := TorusMesh.new()
-			ring.inner_radius = 0.62
-			ring.outer_radius = 0.78
-			add_body(ring, 1.3, accent)
+	var shape: String = def["shape"]
+	radius = {"tank": 0.9, "warden": 0.8}.get(shape, 0.7)
+	add_model(MODELS % shape, def["accent"])
 
 
-## Each shape moves its own gear: the Bruiser punches, the Longshot's barrel
+## Tails sway, and the Banshee floats.
+func _animate(delta: float) -> void:
+	super(delta)
+	var t := Time.get_ticks_msec() / 1000.0 + get_instance_id() % 7
+	if _parts.has("Tail"):
+		var stride := sin(_walk_t) * clampf(_speed / 3.0, 0.0, 1.0)
+		_parts["Tail"].rotation.y = sin(t * 2.6) * 0.2 + stride * 0.35
+	if def["shape"] == "wraith":
+		_model.position.y += 0.12 + sin(t * 1.7) * 0.1
+
+
+## Each shape moves its own gear: the Bruiser punches, the Longshot's rifle
 ## recoils, the Roarer's megaphone and the Chanter's halo pulse, the Howler
-## claws, the Drummer beats the drum, the Warden shoves its shield and the
-## Banshee's orb flares.
+## claws, the Drummer beats the drum, the Warden swings its sceptre or shoves
+## its shield, and the Banshee's orb flares. Turning an arm about X by a
+## positive angle swings it forward and up.
 func _anim(anim: String) -> void:
 	var cast := anim == "cast"
 	if cast:
 		pulse(self, "_jump", 0.7, 0.14, 0.2)
+	_punch += 1
+	var side := "L" if _punch % 2 == 0 else "R"
 	match def["shape"]:
 		"tank":
 			pulse(self, "_lunge", 0.2 if cast else 0.45, 0.07, 0.16)
 			if cast:
-				for f in _fists:
-					pulse(f, "position:y", 2.4, 0.12, 0.2)
+				_move("ArmL", "rotation:x", 2.7, 0.12, 0.2)
+				_move("ArmR", "rotation:x", 2.7, 0.12, 0.2)
 			else:
-				_punch += 1
-				pulse(_fists[_punch % 2], "position:z", -1.2, 0.06, 0.16)
+				_move("Arm" + side, "rotation:x", 1.5, 0.06, 0.16)
 		"sniper":
 			pulse(self, "_lunge", -0.2, 0.05, 0.2)
-			pulse(_part, "position:z", -0.25, 0.04, 0.22)
+			_move("Rifle", "position:z", 0.3, 0.04, 0.22)
+			_move("Rifle", "rotation:x", 0.1, 0.04, 0.22)
 		"healer":
-			pulse(_part, "scale", Vector3.ONE * (1.9 if cast else 1.4), 0.12, 0.3)
-			if cast:
-				pulse(_part, "position:y", 3.9, 0.15, 0.3)
+			_swell("Halo", 1.9 if cast else 1.4, 0.12, 0.3)
+			_move("ArmR", "rotation:x", 0.5 if cast else 0.25, 0.12, 0.3)
 		"skirmisher":
 			pulse(self, "_lunge", 0.6 if cast else 0.4, 0.05, 0.14)
 			if cast:
-				for c in _fists:
-					pulse(c, "position:z", -1.3, 0.06, 0.2)
+				_move("ArmL", "rotation:x", 1.8, 0.06, 0.2)
+				_move("ArmR", "rotation:x", 1.8, 0.06, 0.2)
 			else:
-				_punch += 1
-				pulse(_fists[_punch % 2], "position:z", -1.3, 0.05, 0.14)
+				_move("Arm" + side, "rotation:x", 1.6, 0.05, 0.14)
 		"drummer":
-			_punch += 1
-			pulse(_part, "scale", Vector3.ONE * (1.6 if cast else 1.25), 0.05, 0.2)
-			for i in _fists.size():
-				if cast or i == _punch % 2:
-					pulse(_fists[i], "position:y", 1.7, 0.05, 0.16)
+			_swell("Drum", 1.25 if cast else 1.1, 0.05, 0.2)
+			for hand: String in ["L", "R"]:
+				if cast or hand == side:
+					_move("Hand" + hand, "rotation:x", 0.5, 0.05, 0.16)
 		"warden":
-			pulse(_part, "position:z", -1.5 if cast else -1.2, 0.06, 0.2)
 			if cast:
-				pulse(_part, "scale", Vector3.ONE * 1.3, 0.08, 0.25)
+				_move("Shield", "position:z", -0.65, 0.06, 0.2)
+				_swell("Shield", 1.25, 0.08, 0.25)
+			else:
+				_move("ArmR", "rotation:x", 0.9, 0.07, 0.2)
+				_move("Shield", "position:z", -0.15, 0.06, 0.2)
 		"wraith":
-			pulse(_part, "scale", Vector3.ONE * (2.4 if cast else 1.6), 0.08, 0.25)
+			_swell("Orb", 2.2 if cast else 1.5, 0.08, 0.25)
 			pulse(self, "_lunge", -0.15, 0.05, 0.2)
 		_:
-			pulse(_part, "scale", Vector3.ONE * (1.7 if cast else 1.35), 0.07, 0.2)
+			_swell("Megaphone", 1.5 if cast else 1.25, 0.07, 0.2)
 			pulse(self, "_lunge", -0.12, 0.05, 0.15)
 
 
@@ -388,6 +247,7 @@ func voice_player() -> AudioStreamPlayer3D:
 	if _voice == null:
 		_voice = AudioStreamPlayer3D.new()
 		_voice.stream = Voice.make_stream()
+		_voice.bus = "Voice"
 		_voice.max_distance = Tune.HEAR_RANGE
 		_voice.unit_size = 8.0
 		_voice.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
@@ -450,6 +310,12 @@ func cmd_move(point: Vector3) -> void:
 
 
 @rpc("any_peer", "call_remote", "reliable")
+func cmd_stop() -> void:
+	if _authorized():
+		host_stop()
+
+
+@rpc("any_peer", "call_remote", "reliable")
 func cmd_attack(unit_name: String) -> void:
 	if _authorized():
 		host_attack(get_parent().get_node_or_null(unit_name))
@@ -466,6 +332,12 @@ func cmd_cast(slot: int, point: Vector3) -> void:
 func host_move(point: Vector3) -> void:
 	_target = null
 	_path = Tune.route(position, free_point(Tune.clamp_to_map(point)))
+
+
+## Stand still: drop the attack target and the walk.
+func host_stop() -> void:
+	_target = null
+	_path = []
 
 
 func host_attack(u: Node) -> void:
@@ -571,7 +443,7 @@ func _hit_around(hit_radius: float, dmg: float, centre := position) -> float:
 	for u in get_parent().get_children():
 		if u.team != team and u.targetable() \
 				and Vector2(u.position.x - centre.x, u.position.z - centre.z).length() <= hit_radius + u.radius:
-			total += m.deal_damage(self, u, dmg)
+			total += m.deal_damage(self, u, dmg, true)
 	return total
 
 
@@ -626,6 +498,7 @@ func host_tick(delta: float) -> void:
 func host_die() -> void:
 	dead = true
 	deaths += 1
+	streak = 0
 	respawn_left = Tune.HERO_RESPAWN + Tune.RESPAWN_PER_LEVEL * (level - 1)
 	_target = null
 	_buffs = []

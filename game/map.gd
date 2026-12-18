@@ -82,7 +82,7 @@ static func _ground() -> void:
 	rng.seed = 7
 	for lane_z: float in lanes:
 		_plane(Vector3(0, 0.02, lane_z), Vector2(inner * 2.0, 5.0), dirt)
-		for i in 60:
+		for i in int(60 * Tune.MAP_SCALE):
 			var x := rng.randf_range(-inner + 1.0, inner - 1.0)
 			var z := lane_z + (2.5 + rng.randf_range(-0.2, 0.5)) * (1.0 if i % 2 == 0 else -1.0)
 			var patch := _plane(Vector3(x, 0.025, z), Vector2(rng.randf_range(1.5, 3.5), rng.randf_range(0.6, 1.3)), dirt)
@@ -92,7 +92,7 @@ static func _ground() -> void:
 	tuft.radius = 0.16
 	tuft.height = 0.2
 	var colors := [Color(0.95, 0.9, 0.4), Color(0.9, 0.5, 0.6), Color(0.85, 0.85, 0.95), Color(0.3, 0.55, 0.2)]
-	for i in 140 * lanes.size():
+	for i in int(140 * Tune.MAP_SCALE * Tune.MAP_SCALE) * lanes.size():
 		var p := Vector3(rng.randf_range(-inner + 1.0, inner - 1.0), 0.08, rng.randf_range(-half_wid + 0.8, half_wid - 0.8))
 		if absf(p.x) < 3.6 or not Tune.walkable(p, -0.8):
 			continue
@@ -246,7 +246,7 @@ static func _scenery() -> void:
 	rng.seed = 1234
 	var blob: Mesh = _props["blob"]
 	# Forest on both sides and behind the bases.
-	for i in 170:
+	for i in int(170 * Tune.MAP_SCALE):
 		var x := rng.randf_range(-half_len - 22.0, half_len + 22.0)
 		var z := rng.randf_range(half_wid + 2.8, half_wid + 30.0) * (1.0 if rng.randf() < 0.5 else -1.0)
 		if absf(x) > half_len + 2.5:
@@ -256,7 +256,7 @@ static func _scenery() -> void:
 		_tree_or_rock(Vector3(x, 0, z), rng.randf_range(0.8, 1.7), rng)
 	# Bushes and small rocks tucked against the inside of the outer walls.
 	var leaf_mats: Array = _props["leaf_mats"]
-	for i in 46:
+	for i in int(46 * Tune.MAP_SCALE):
 		var x := rng.randf_range(-half_len + Tune.BASE_DEPTH + 1.0, half_len - Tune.BASE_DEPTH - 1.0)
 		if absf(x) < 4.5:
 			continue

@@ -14,22 +14,20 @@ class Minion extends Unit:
 		max_hp = Tune.MINION_HP
 		radius = 0.45
 		mobile = true
-		hop = 0.3
+		hop = 0.14
 		_plan_route()
-		bar_height = 1.7
-		var color := Tune.team_color(team).darkened(0.2)
-		var box := BoxMesh.new()
-		box.size = Vector3(0.7, 0.75, 0.7)
-		add_body(box, 0.4, color)
-		var head := SphereMesh.new()
-		head.radius = 0.28
-		head.height = 0.56
-		add_body(head, 1.0, color.lightened(0.3))
-		var spike := CylinderMesh.new()
-		spike.top_radius = 0.0
-		spike.bottom_radius = 0.14
-		spike.height = 0.4
-		add_body(spike, 1.42, Color(0.85, 0.85, 0.8))
+		bar_height = 2.0
+		bar_size = Vector2(1.3, 0.14)
+		add_model("res://models/units/minion.glb")
+
+	## A chop of the sword: the arm is held forward, so turning it down
+	## brings the blade over.
+	func _anim(anim: String) -> void:
+		if anim == "attack":
+			pulse(self, "_lunge", 0.35, 0.07, 0.16)
+			_move("ArmR", "rotation:x", -1.3, 0.07, 0.18)
+		else:
+			super(anim)
 
 	## The rest of this minion's lane from where it stands, then the enemy core.
 	func _plan_route() -> void:
@@ -90,6 +88,7 @@ class Monster extends Unit:
 	var spec := {}
 	var _home := Vector3.ZERO
 	var _foe: Unit = null
+	var _swipe := 0            # attacks so far, to alternate claws
 
 	func _configure() -> void:
 		spec = Tune.MONSTERS[spawn_data.get("size", "small")]
@@ -99,31 +98,25 @@ class Monster extends Unit:
 		mobile = true
 		hop = 0.25
 		bar_height = 2.3 * s
+		bar_size = Vector2(1.8 * s, 0.2 + 0.06 * (s - 1.0))
 		_home = position
+		# One model per camp size, built at its real size; the hide is the model's accent.
 		var hide := Color(0.5, 0.36, 0.62) if s > 1.2 else Color(0.42, 0.5, 0.3)
-		var body := SphereMesh.new()
-		body.radius = 0.8 * s
-		body.height = 1.5 * s
-		add_body(body, 0.75 * s, hide)
-		var head := SphereMesh.new()
-		head.radius = 0.45 * s
-		head.height = 0.8 * s
-		add_body(head, 1.5 * s, hide.lightened(0.15)).position.z = -0.35 * s
-		var horn := CylinderMesh.new()
-		horn.top_radius = 0.0
-		horn.bottom_radius = 0.13 * s
-		horn.height = 0.6 * s
-		var eye := SphereMesh.new()
-		eye.radius = 0.09 * s
-		eye.height = 0.18 * s
-		for x in [-1.0, 1.0]:
-			var h := add_body(horn, 2.0 * s, Color(0.9, 0.87, 0.75))
-			h.position.x = x * 0.3 * s
-			h.position.z = -0.3 * s
-			h.rotation_degrees.z = -x * 25.0
-			var e := add_body(eye, 1.58 * s, Tune.team_color(team), 2.5)
-			e.position.x = x * 0.18 * s
-			e.position.z = -0.75 * s
+		add_model("res://models/units/monster_%s.glb" % ("big" if s > 1.2 else "small"), hide)
+
+	## The small one swipes with one claw at a time; the big one brings both
+	## fists down.
+	func _anim(anim: String) -> void:
+		if anim != "attack":
+			super(anim)
+			return
+		pulse(self, "_lunge", 0.5, 0.07, 0.16)
+		_swipe += 1
+		if spec["scale"] > 1.2:
+			_move("ArmL", "rotation:x", 1.9, 0.12, 0.14)
+			_move("ArmR", "rotation:x", 1.9, 0.12, 0.14)
+		else:
+			_move("ArmL" if _swipe % 2 == 0 else "ArmR", "rotation:x", 1.6, 0.06, 0.16)
 
 	## Called by the match when a hero damages this monster.
 	func provoke(by: Unit) -> void:
@@ -154,16 +147,63 @@ class Tower extends Unit:
 	var aim := ""              # replicated: name of the unit the beam is on ("" = idle)
 	var heat := 0.0            # replicated: 0..1, how far the beam has ramped up
 	var _crystal: MeshInstance3D
+	var _glow: StandardMaterial3D  # the crystal's material: brighter as the beam heats up
+	var _lamp: OmniLight3D
 	var _beam: MeshInstance3D
 	var _beam_mat: StandardMaterial3D
+	var _reach: MeshInstance3D # ground ring at TOWER_RANGE, shown to a nearby enemy hero
+	var _reach_mat: StandardMaterial3D
 	var _foe: Unit = null      # host: current beam target
 	var _held := 0.0           # host: seconds the beam has been on it
 	var _tick := 0.0
 
 	func _process(delta: float) -> void:
 		super(delta)
+		# The crystal turns and bobs inside its two rings; firing spins it up,
+		# swells it and makes it burn brighter, all from the replicated heat.
+		var t := Time.get_ticks_msec() / 1000.0 + get_instance_id() % 7
+		var firing := aim != "" and not dead
 		_crystal.rotation.y += delta * (0.9 + heat * 6.0)
+		_crystal.position.y = 6.2 + sin(t * 1.6) * 0.12
+		_crystal.scale = Vector3.ONE * (1.0 + heat * 0.3 + (0.05 * sin(t * 22.0) if firing else 0.0))
+		_parts["RingA"].rotation.y -= delta * (0.7 + heat * 5.0)
+		_parts["RingB"].rotation.y += delta * (1.1 + heat * 7.0)
+		_glow.emission_energy_multiplier = 2.5 + heat * 4.0
+		_lamp.light_energy = 2.5 + heat * 3.0
 		_draw_beam()
+		_draw_reach()
+
+	## A ring on the ground shows an enemy tower's reach as our hero comes
+	## near: pale as a warning, red once the beam is on us.
+	func _draw_reach() -> void:
+		var me: Unit = match_node().my_hero()
+		var near := me != null and not me.dead and not dead and me.team != team \
+			and flat_dist(me) <= Tune.TOWER_RANGE + me.radius + 6.0
+		if not near:
+			if _reach != null:
+				_reach.visible = false
+			return
+		if _reach == null:
+			var ring := TorusMesh.new()
+			ring.outer_radius = Tune.TOWER_RANGE
+			ring.inner_radius = Tune.TOWER_RANGE - 0.14
+			ring.rings = 96
+			_reach_mat = StandardMaterial3D.new()
+			_reach_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			_reach_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			_reach = MeshInstance3D.new()
+			_reach.mesh = ring
+			_reach.material_override = _reach_mat
+			_reach.position.y = 0.1
+			_reach.scale.y = 0.2
+			_reach.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(_reach)
+		var on_me := aim == String(me.name)
+		var inside := flat_dist(me) <= Tune.TOWER_RANGE + me.radius
+		var color := Color(1.0, 0.25, 0.2) if on_me else (Color(1.0, 0.7, 0.4) if inside else Color(1.0, 1.0, 1.0))
+		var throb := 0.75 + 0.25 * sin(Time.get_ticks_msec() / 90.0) if on_me else 1.0
+		_reach_mat.albedo_color = Color(color.r, color.g, color.b, (0.9 if on_me else 0.45) * throb)
+		_reach.visible = true
 
 	## The beam is drawn on every peer from the replicated aim and heat: it
 	## thickens and turns from the team colour to white-hot as it ramps up.
@@ -206,39 +246,17 @@ class Tower extends Unit:
 		radius = 1.3
 		solid = true
 		bar_height = 7.6
+		bar_size = Vector2(3.2, 0.3)
 		var color := Tune.team_color(team)
-		var stone := Color(0.5, 0.5, 0.54)
-		var foot := CylinderMesh.new()
-		foot.top_radius = 1.3
-		foot.bottom_radius = 1.6
-		foot.height = 1.0
-		add_body(foot, 0.5, stone.darkened(0.15))
-		var shaft := CylinderMesh.new()
-		shaft.top_radius = 0.8
-		shaft.bottom_radius = 1.1
-		shaft.height = 3.6
-		add_body(shaft, 2.8, stone)
-		var band := TorusMesh.new()
-		band.inner_radius = 0.85
-		band.outer_radius = 1.15
-		add_body(band, 2.2, color)
-		var top := CylinderMesh.new()
-		top.top_radius = 1.25
-		top.bottom_radius = 0.9
-		top.height = 0.6
-		add_body(top, 4.9, stone.darkened(0.1))
-		var crystal := SphereMesh.new()
-		crystal.radius = 0.6
-		crystal.height = 1.7
-		crystal.radial_segments = 6
-		crystal.rings = 2
-		_crystal = add_body(crystal, 6.2, color.lightened(0.2), 2.5)
-		var lamp := OmniLight3D.new()
-		lamp.light_color = color
-		lamp.light_energy = 2.5
-		lamp.omni_range = 10.0
-		lamp.position.y = 6.2
-		add_child(lamp)
+		add_model("res://models/units/tower.glb")
+		_crystal = _parts["Crystal"]
+		_glow = _crystal.get_surface_override_material(0)
+		_lamp = OmniLight3D.new()
+		_lamp.light_color = color
+		_lamp.light_energy = 2.5
+		_lamp.omni_range = 10.0
+		_lamp.position.y = 6.2
+		add_child(_lamp)
 
 	## Keeps the beam on its target for as long as that target stays in range,
 	## hitting harder the longer it has been held. A new target (minions before
@@ -271,33 +289,32 @@ class Tower extends Unit:
 
 class Core extends Unit:
 	var _orb: MeshInstance3D
-	var _ring: MeshInstance3D
+	var _glow: StandardMaterial3D
+	var _beat := 0.0           # phase of the heartbeat
 
 	func _configure() -> void:
 		max_hp = Tune.CORE_HP
 		radius = 2.0
 		solid = true
 		bar_height = 6.2
-		var color := Tune.team_color(team)
-		var plinth := CylinderMesh.new()
-		plinth.top_radius = 1.5
-		plinth.bottom_radius = 2.1
-		plinth.height = 1.4
-		add_body(plinth, 0.7, Color(0.45, 0.45, 0.5))
-		var orb := SphereMesh.new()
-		orb.radius = 1.5
-		orb.height = 3.0
-		_orb = add_body(orb, 3.2, color.lightened(0.15), 1.8)
-		var ring := TorusMesh.new()
-		ring.inner_radius = 1.9
-		ring.outer_radius = 2.1
-		_ring = add_body(ring, 3.2, Color(0.85, 0.8, 0.55))
-		_ring.rotation_degrees.x = 25.0
+		bar_size = Vector2(4.4, 0.36)
+		add_model("res://models/units/core.glb")
+		_orb = _parts["Heart"]
+		_glow = _orb.get_surface_override_material(0)
+		_glow.emission_energy_multiplier = 1.8
 
+	## The heart bobs and turns inside its two rings. As the core is worn
+	## down it beats faster and harder (from the replicated hp, so on every peer).
 	func _process(delta: float) -> void:
 		super(delta)
+		var hurt := 1.0 - clampf(hp / max_hp, 0.0, 1.0)
+		_beat += delta * (1.6 + hurt * 9.0)
 		_orb.position.y = 3.2 + sin(Time.get_ticks_msec() / 600.0) * 0.2
-		_ring.rotate_y(delta * 0.7)
+		_orb.rotation.y += delta * 0.35
+		_orb.scale = Vector3.ONE * (1.0 + sin(_beat) * (0.02 + hurt * 0.07))
+		_glow.emission_energy_multiplier = 1.8 + maxf(0.0, sin(_beat)) * hurt * 2.5
+		_parts["RingA"].rotation.y += delta * (0.7 + hurt * 1.5)
+		_parts["RingB"].rotation.y -= delta * (1.0 + hurt * 2.0)
 
 	## The core can only be hit once every tower in one of its lanes is down.
 	func targetable() -> bool:

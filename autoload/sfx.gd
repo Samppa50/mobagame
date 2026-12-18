@@ -17,6 +17,21 @@ var _last := {}              # name -> msec it was last started
 var _world := []             # AudioStreamPlayer3D pool
 var _flat := []              # AudioStreamPlayer pool
 
+const MUSIC_RATE := 11025    # the music is all low, soft tones; this keeps it quick to build
+const MUSIC_BAR := 4.0       # seconds per chord
+const MUSIC_MATCH_DB := -7.0 # the music steps back during a match
+## A slow four-chord loop (A minor, F, C, G): [bass, three chord tones] in Hz.
+const MUSIC_CHORDS := [
+	[110.0, 220.0, 261.63, 329.63],
+	[87.31, 220.0, 261.63, 349.23],
+	[130.81, 196.0, 261.63, 329.63],
+	[98.0, 196.0, 246.94, 293.66],
+]
+const MUSIC_PLUCKS := [0, 1, 2, 1, 0, 2, 1, 2]  # chord tone played on each half second
+
+var _music: AudioStreamPlayer
+var _music_task := -1
+
 
 func _ready() -> void:
 	if AudioServer.get_bus_index("SFX") == -1:
@@ -28,6 +43,18 @@ func _ready() -> void:
 	# Every button in the game clicks, wherever it is created.
 	get_tree().node_added.connect(_on_node_added)
 	Net.match_starting.connect(play.bind("start"))
+	# Music takes a moment to synthesise, so it is composed off the main
+	# thread and fades in when ready. Headless runs (tests) go without.
+	if DisplayServer.get_name() != "headless":
+		_music_task = WorkerThreadPool.add_task(_compose)
+		Net.match_starting.connect(_set_music_level.bind(MUSIC_MATCH_DB))
+		Net.returned_to_lobby.connect(_set_music_level.bind(0.0))
+		Net.session_ended.connect(func(_reason: String) -> void: _set_music_level(0.0))
+
+
+func _exit_tree() -> void:
+	if _music_task != -1:
+		WorkerThreadPool.wait_for_task_completion(_music_task)
 
 
 func _on_node_added(node: Node) -> void:
@@ -99,6 +126,63 @@ func _due(sound: String) -> bool:
 		return false
 	_last[sound] = now
 	return true
+
+
+# --- Music -----------------------------------------------------------------------
+
+## Worker thread: renders the loop, then hands it to the main thread.
+## Each chord is a soft pad that overlaps its neighbours by a second, with a
+## quiet plucked note every half second. Everything wraps around the end of
+## the buffer, so the loop has no seam.
+func _compose() -> void:
+	var total := int(MUSIC_CHORDS.size() * MUSIC_BAR * MUSIC_RATE)
+	var mix := PackedFloat32Array()
+	mix.resize(total)
+	var pad_len := MUSIC_BAR + 1.0
+	for c in MUSIC_CHORDS.size():
+		var chord: Array = MUSIC_CHORDS[c]
+		var start := int(c * MUSIC_BAR * MUSIC_RATE)
+		for i in int(pad_len * MUSIC_RATE):
+			var t := float(i) / MUSIC_RATE
+			var env := smoothstep(0.0, 1.2, t) * smoothstep(pad_len, pad_len - 1.2, t)
+			var v := sin(TAU * chord[0] * t) * 0.16
+			for k in range(1, 4):
+				v += sin(TAU * chord[k] * t) * 0.085
+			mix[(start + i) % total] += v * env
+		for n in MUSIC_PLUCKS.size():
+			var freq: float = chord[1 + MUSIC_PLUCKS[n]] * 2.0
+			var at := start + int(n * 0.5 * MUSIC_RATE)
+			for i in int(1.1 * MUSIC_RATE):
+				var t := float(i) / MUSIC_RATE
+				mix[(at + i) % total] += sin(TAU * freq * t) * 0.06 * minf(1.0, t / 0.006) * exp(-4.5 * t)
+	var bytes := PackedByteArray()
+	bytes.resize(total * 2)
+	for i in total:
+		bytes.encode_s16(i * 2, int(clampf(mix[i], -1.0, 1.0) * 32767.0))
+	_start_music.call_deferred(bytes)
+
+
+func _start_music(bytes: PackedByteArray) -> void:
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = MUSIC_RATE
+	stream.stereo = false
+	stream.data = bytes
+	stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	stream.loop_begin = 0
+	stream.loop_end = bytes.size() / 2
+	_music = AudioStreamPlayer.new()
+	_music.bus = "Music"
+	_music.stream = stream
+	_music.volume_db = -40.0
+	add_child(_music)
+	_music.play()
+	_set_music_level(MUSIC_MATCH_DB if Net.in_match else 0.0)
+
+
+func _set_music_level(db: float) -> void:
+	if _music != null:
+		create_tween().tween_property(_music, "volume_db", db, 1.5)
 
 
 # --- Synthesis -------------------------------------------------------------------
@@ -193,6 +277,14 @@ func _build() -> void:
 	]))
 	_add("win", _notes([523.0, 659.0, 784.0, 1047.0, 1319.0], 0.13, 0.7, {"vol": 0.3, "decay": 3.5}))
 	_add("lose", _notes([392.0, 330.0, 262.0, 196.0], 0.2, 0.8, {"wave": "saw", "vol": 0.22, "decay": 3.0}))
+
+	# Announcements: a kill for our side, a loss for it, a tower falling.
+	_add("kill", _notes([784.0, 1047.0, 1568.0], 0.07, 0.4, {"wave": "saw", "vol": 0.2, "decay": 4.0, "attack": 0.008}))
+	_add("lost", _notes([330.0, 247.0, 185.0], 0.11, 0.5, {"wave": "saw", "vol": 0.2, "decay": 3.0, "attack": 0.01}))
+	_add("horn", _mix([
+		[0.0, _tone(0.9, 196.0, 196.0, {"wave": "saw", "vol": 0.22, "attack": 0.06, "decay": 2.0, "vibrato": 4.0})],
+		[0.0, _tone(0.9, 294.0, 294.0, {"wave": "saw", "vol": 0.16, "attack": 0.06, "decay": 2.0, "vibrato": 4.0})],
+	]))
 
 	# Rewards.
 	_add("coin", _notes([1319.0, 1760.0], 0.07, 0.2, {"vol": 0.3, "decay": 5.0}))

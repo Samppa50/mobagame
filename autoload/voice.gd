@@ -177,6 +177,7 @@ func _flat_player(speaker: int) -> AudioStreamPlayer:
 	if not _flat.has(speaker):
 		var p := AudioStreamPlayer.new()
 		p.stream = make_stream()
+		p.bus = "Voice"
 		add_child(p)
 		p.play()
 		_flat[speaker] = p

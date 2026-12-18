@@ -48,6 +48,8 @@ func _handle_args() -> void:
 			Net.selftest = true
 		elif arg.begins_with("--autostart="):
 			Net.autostart = int(arg.get_slice("=", 1))
+		elif arg.begins_with("--demo="):
+			Net.demo = arg.get_slice("=", 1)
 	if "--dev-host" in user:
 		Net.host_dev()
 	elif "--dev-join" in user:

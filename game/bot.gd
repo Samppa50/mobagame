@@ -139,19 +139,21 @@ func _pick_target(hero: Hero, foes: Array, danger: Array, health: float) -> Unit
 
 func _attack_with_abilities(hero: Hero, target: Unit, foes: Array, danger: Array, health: float) -> void:
 	var dist := hero.flat_dist(target)
+	# Towers ignore abilities (Match.ability_immune): do not spend mana on them.
+	var hurts := target.kind != "tower"
 	for slot in Tune.SLOTS.size():
 		if not hero.can_cast(slot):
 			continue
 		var spec := hero.ability(slot)
 		match spec["type"]:
 			"shot", "volley":
-				if dist <= spec["range"] * 0.85 + target.radius:
+				if hurts and dist <= spec["range"] * 0.85 + target.radius:
 					hero.host_cast(slot, target.position)
 					return
 			"slam":
 				var caught := 0
 				for u: Unit in foes:
-					if hero.flat_dist(u) <= spec["radius"] + u.radius:
+					if u.kind != "tower" and hero.flat_dist(u) <= spec["radius"] + u.radius:
 						caught += 2 if u.kind == "hero" else 1
 				if caught >= 2:
 					hero.host_cast(slot, hero.position)
@@ -160,13 +162,13 @@ func _attack_with_abilities(hero: Hero, target: Unit, foes: Array, danger: Array
 				# Worth it against a hero, or to recover in the middle of a wave.
 				var near := 0
 				for u: Unit in foes:
-					if hero.flat_dist(u) <= spec["radius"] + u.radius:
+					if u.kind != "tower" and hero.flat_dist(u) <= spec["radius"] + u.radius:
 						near += 3 if u.kind == "hero" else 1
 				if near >= 3 and health < 0.75:
 					hero.host_cast(slot, hero.position)
 					return
 			"blast":
-				if dist <= spec["range"] + spec["radius"] * 0.5:
+				if hurts and dist <= spec["range"] + spec["radius"] * 0.5:
 					hero.host_cast(slot, target.position)
 					return
 			"buff":

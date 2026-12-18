@@ -22,6 +22,7 @@ const CHAT_ROOM_ENTER_SUCCESS := 1
 var players := {}        # peer_id -> { "name", "team", "hero", "ready" }; bots have negative ids and "bot": true
 var dev_mode := false    # ENet localhost session
 var selftest := false
+var demo := ""           # --demo=NAME: a UI state staged by tests/demo.gd for screenshots
 var autostart := 0       # host auto-starts once this many players are present
 var lobby_id := 0
 var in_match := false
@@ -72,6 +73,13 @@ func host_dev() -> void:
 		return
 	dev_mode = true
 	_become_host(peer)
+
+
+## A local session against bots: every other slot is filled, ready to start.
+func host_practice() -> void:
+	host_dev()
+	if online() and multiplayer.is_server():
+		fill_bots()
 
 
 func join_dev(address: String) -> void:
@@ -224,7 +232,11 @@ func register(player_name: String) -> void:
 		return
 	var id := multiplayer.get_remote_sender_id()
 	if in_match or players.size() >= Tune.MAX_PLAYERS:
-		multiplayer.multiplayer_peer.disconnect_peer(id)
+		# Say why before hanging up, so the player is not left guessing.
+		rejected.rpc_id(id, "That match has already started." if in_match else "That lobby is full.")
+		get_tree().create_timer(0.5).timeout.connect(func() -> void:
+			if multiplayer.is_server() and multiplayer.get_peers().has(id) and not players.has(id):
+				multiplayer.multiplayer_peer.disconnect_peer(id))
 		return
 	var counts := [team_count(0), team_count(1)]
 	var clean := player_name.strip_edges().left(24)
@@ -237,6 +249,12 @@ func register(player_name: String) -> void:
 	set_roster.rpc(players)
 	if autostart > 0 and players.size() >= autostart:
 		start_match()
+
+
+## The host turned us away (match under way, or lobby full).
+@rpc("authority", "call_remote", "reliable")
+func rejected(reason: String) -> void:
+	_end(reason)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -290,6 +308,28 @@ func add_bot(team: int) -> void:
 			break
 	players[_next_bot] = {"name": "Bot %d" % -_next_bot, "team": team, "hero": hero, "ready": true, "bot": true}
 	_next_bot -= 1
+	set_roster.rpc(players)
+
+
+## Host only: put a bot in every open slot, keeping the teams as even as possible.
+func fill_bots() -> void:
+	while multiplayer.is_server() and not in_match and players.size() < Tune.MAX_PLAYERS:
+		var team := 0 if team_count(0) < team_count(1) else 1
+		if team_count(team) >= Tune.TEAM_SIZE:
+			team = 1 - team
+		var before := players.size()
+		add_bot(team)
+		if players.size() == before:
+			break
+
+
+## Host only: remove every bot.
+func clear_bots() -> void:
+	if not multiplayer.is_server() or in_match:
+		return
+	for id: int in players.keys():
+		if id < 0:
+			players.erase(id)
 	set_roster.rpc(players)
 
 
@@ -357,9 +397,12 @@ func start_match() -> void:
 		Steam.setLobbyJoinable(lobby_id, false)
 	multiplayer.multiplayer_peer.refuse_new_connections = true
 	begin_match.rpc(map_id)
-	# Don't wait forever for a client that never reports ready.
+	# Don't wait forever for a client that never reports ready. (The serial
+	# keeps a timer left over from an earlier match from firing into this one.)
+	_match_serial += 1
+	var serial := _match_serial
 	get_tree().create_timer(5.0).timeout.connect(func():
-		if in_match:
+		if in_match and serial == _match_serial:
 			for p in players.values():
 				p["ready"] = true
 			_check_all_ready())
@@ -394,6 +437,7 @@ func _mark_ready(id: int) -> void:
 
 
 var _ready_fired := false
+var _match_serial := 0
 
 func _check_all_ready() -> void:
 	if not in_match or _ready_fired:
