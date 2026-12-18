@@ -2,6 +2,9 @@ extends CanvasLayer
 ## In-match HUD: score bar, the hero panel (health, yell meter, abilities,
 ## stats, items, gold), the shop, the minimap, and respawn / result messages.
 
+const Style := preload("res://ui/style.gd")
+const Options := preload("res://ui/options.gd")
+
 const GOLD_COLOR := Color(1.0, 0.84, 0.25)
 
 
@@ -17,26 +20,83 @@ class Tile extends Control:
 	var big := ""                          # large centred text (seconds left)
 	var corner := ""                       # top-right label (mana cost)
 	var corner_color := Color.WHITE
+	var icon := ""                         # ability type, drawn as a glyph
+	var icon_color := Color.WHITE
+	var armed := false                     # highlighted border (ability being aimed)
+	var flash := 0.0                       # 1 -> 0 glow (cooldown just finished, or cast refused)
+	var flash_color := Color.WHITE
+
+	func _init() -> void:
+		clip_contents = true
 
 	func _draw() -> void:
 		var box := Rect2(Vector2.ZERO, size)
 		var font := get_theme_default_font()
 		draw_rect(box, fill)
+		if icon != "":
+			_draw_icon(size * 0.5 + Vector2(0, 6), minf(size.x, size.y) * 0.27, icon_color)
+		if title != "":
+			draw_string(font, Vector2(2, size.y * 0.5 + title_size * 0.4), title, HORIZONTAL_ALIGNMENT_CENTER, size.x - 4, title_size, Color(1, 1, 1, 0.92))
+		if cover >= 0.999:
+			draw_rect(box, Color(0, 0, 0, 0.68))
+		elif cover > 0.005:
+			# Cooldown: a dark wedge that is eaten away clockwise from the top.
+			var centre := size * 0.5
+			var wedge := PackedVector2Array([centre])
+			for i in 25:
+				var angle := -PI * 0.5 + TAU * (1.0 - cover) + TAU * cover * i / 24.0
+				wedge.append(centre + Vector2(cos(angle), sin(angle)) * size.length())
+			draw_colored_polygon(wedge, Color(0, 0, 0, 0.68))
+		if big != "":
+			draw_string_outline(font, Vector2(0, size.y * 0.5 + 12), big, HORIZONTAL_ALIGNMENT_CENTER, size.x, 20, 5, Color(0, 0, 0, 0.8))
+			draw_string(font, Vector2(0, size.y * 0.5 + 12), big, HORIZONTAL_ALIGNMENT_CENTER, size.x, 20)
 		if key != "":
 			draw_string(font, Vector2(6, 16), key, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1.0, 0.84, 0.25))
 		if corner != "":
 			draw_string(font, Vector2(0, 16), corner, HORIZONTAL_ALIGNMENT_RIGHT, size.x - 6, 13, corner_color)
-		if title != "":
-			if key != "":
-				# Ability tile: the name wraps onto two small lines under the key.
-				draw_multiline_string(font, Vector2(2, 29), title, HORIZONTAL_ALIGNMENT_CENTER, size.x - 4, title_size, 2, Color(1, 1, 1, 0.92))
-			else:
-				draw_string(font, Vector2(2, size.y * 0.5 + title_size * 0.4), title, HORIZONTAL_ALIGNMENT_CENTER, size.x - 4, title_size, Color(1, 1, 1, 0.92))
-		if cover > 0.0:
-			draw_rect(Rect2(0, 0, size.x, size.y * clampf(cover, 0.0, 1.0)), Color(0, 0, 0, 0.68))
-		if big != "":
-			draw_string(font, Vector2(0, size.y * 0.5 + 8), big, HORIZONTAL_ALIGNMENT_CENTER, size.x, 22)
-		draw_rect(box, Color(0.42, 0.45, 0.52), false, 1.5)
+		if flash > 0.0:
+			draw_rect(box, Color(flash_color, flash * 0.45))
+		draw_rect(box, Color(1.0, 0.84, 0.25) if armed else Color(0.42, 0.45, 0.52), false, 2.5 if armed else 1.5)
+
+	## One glyph per ability type (see Tune.HEROES), centred on c with radius r.
+	func _draw_icon(c: Vector2, r: float, col: Color) -> void:
+		var w := maxf(2.0, r * 0.24)
+		match icon:
+			"shot":
+				draw_line(c + Vector2(-r, 0), c + Vector2(r * 0.35, 0), col, w, true)
+				draw_colored_polygon(PackedVector2Array([c + Vector2(r, 0), c + Vector2(r * 0.25, -r * 0.55), c + Vector2(r * 0.25, r * 0.55)]), col)
+			"volley":
+				for turn: float in [-0.5, 0.0, 0.5]:
+					var tip := c + Vector2(-r, 0) + Vector2(cos(turn), sin(turn)) * r * 1.9
+					draw_line(c + Vector2(-r, 0), tip, col, w * 0.8, true)
+					draw_circle(tip, w * 0.9, col)
+			"slam":
+				draw_arc(c, r, 0.0, TAU, 32, col, w, true)
+				draw_arc(c, r * 0.55, 0.0, TAU, 24, col, w * 0.8, true)
+				draw_circle(c, r * 0.16, col)
+			"blast":
+				draw_circle(c, r * 0.42, col)
+				for i in 8:
+					var ray := Vector2(cos(i * TAU / 8.0), sin(i * TAU / 8.0))
+					draw_line(c + ray * r * 0.62, c + ray * r, col, w * 0.8, true)
+			"dash":
+				for dx: float in [-r * 0.5, r * 0.3]:
+					draw_polyline(PackedVector2Array([c + Vector2(dx - r * 0.35, -r * 0.75), c + Vector2(dx + r * 0.35, 0), c + Vector2(dx - r * 0.35, r * 0.75)]), col, w, true)
+			"blink":
+				var star := PackedVector2Array()
+				for i in 8:
+					var reach := r if i % 2 == 0 else r * 0.3
+					star.append(c + Vector2(cos(i * TAU / 8.0 - PI * 0.5), sin(i * TAU / 8.0 - PI * 0.5)) * reach)
+				draw_colored_polygon(star, col)
+			"heal":
+				draw_rect(Rect2(c + Vector2(-r * 0.25, -r * 0.9), Vector2(r * 0.5, r * 1.8)), col)
+				draw_rect(Rect2(c + Vector2(-r * 0.9, -r * 0.25), Vector2(r * 1.8, r * 0.5)), col)
+			"drain":
+				draw_circle(c + Vector2(0, r * 0.3), r * 0.62, col)
+				draw_colored_polygon(PackedVector2Array([c + Vector2(0, -r), c + Vector2(-r * 0.52, r * 0.05), c + Vector2(r * 0.52, r * 0.05)]), col)
+			"buff":
+				draw_colored_polygon(PackedVector2Array([c + Vector2(0, -r), c + Vector2(-r * 0.8, -r * 0.05), c + Vector2(r * 0.8, -r * 0.05)]), col)
+				draw_rect(Rect2(c + Vector2(-r * 0.28, -r * 0.1), Vector2(r * 0.56, r * 1.0)), col)
 
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventMouseButton and event.pressed:
@@ -54,7 +114,21 @@ var _mana: ProgressBar
 var _mana_text: Label
 var _info: PanelContainer   # ability details, shown while hovering an ability tile
 var _info_text: RichTextLabel
-var _hover := -1            # ability slot under the mouse, or -1
+var hover_slot := -1        # ability slot under the mouse, or -1 (the match previews it)
+var menu_open := false      # the Esc menu is up; the match ignores game input meanwhile
+var _menu: Control
+var _leave: Button
+var _leave_armed := false
+var _veil: ColorRect        # low-health and death screen effect
+var _veil_dead := 0.0
+var _banner: VBoxContainer  # announcement under the score bar
+var _banner_head: Label
+var _banner_sub: Label
+var _banner_tween: Tween
+var _feed: VBoxContainer    # recent kills, top right
+var _was_ready := [true, true, true, true]
+var _board_forced := false  # scoreboard held open (tests/demo.gd)
+var _hero_panel: PanelContainer
 var _cam_note: Label
 var _range: Button
 var _board: PanelContainer
@@ -83,6 +157,18 @@ func _ready() -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
 
+	# Under everything else: the screen drains of colour while dead and its
+	# edges redden at low health.
+	_veil = ColorRect.new()
+	_veil.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_veil.visible = false
+	var veil_mat := ShaderMaterial.new()
+	veil_mat.shader = Shader.new()
+	veil_mat.shader.code = VEIL_SHADER
+	_veil.material = veil_mat
+	root.add_child(_veil)
+	_veil.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
 	_build_top(root)
 	_build_panel(root)
 	_build_shop(root)
@@ -107,8 +193,10 @@ func _ready() -> void:
 	minimap.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	minimap.grow_vertical = Control.GROW_DIRECTION_BEGIN
 
-	var help := _label("Right-click: move / attack    Q, W, E, R: abilities (aim with mouse)    B: shop    X: attack range    Y: free camera    Tab: scoreboard    F3: hear yourself" \
-		+ ("    V: fake yell (local test)" if Net.dev_mode else ""), 13, Color(1, 1, 1, 0.5))
+	var help := _label("Esc  menu and controls      Tab  scoreboard      B  shop" \
+		+ ("      V  fake yell (local test)" if Net.dev_mode else ""), 13, Color(1, 1, 1, 0.55))
+	help.add_theme_constant_override("outline_size", 4)
+	help.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.7))
 	help.position = Vector2(12, 8)
 	root.add_child(help)
 
@@ -117,6 +205,149 @@ func _ready() -> void:
 	root.add_child(_fps)
 	_fps.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 8)
 	_fps.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+
+	_feed = VBoxContainer.new()
+	_feed.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_feed.add_theme_constant_override("separation", 2)
+	root.add_child(_feed)
+	_feed.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 12)
+	_feed.offset_top = 30.0
+	_feed.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+
+	_build_menu(root)
+
+
+const VEIL_SHADER := "
+shader_type canvas_item;
+uniform sampler2D screen : hint_screen_texture, filter_linear;
+uniform float danger = 0.0;
+uniform float dead = 0.0;
+
+void fragment() {
+	vec3 scene = texture(screen, SCREEN_UV).rgb;
+	float grey = dot(scene, vec3(0.299, 0.587, 0.114));
+	vec3 col = mix(scene, vec3(grey) * vec3(0.62, 0.66, 0.78), dead);
+	float edge = smoothstep(0.3, 0.8, distance(UV, vec2(0.5)));
+	col = mix(col, vec3(0.75, 0.02, 0.02), edge * danger * 0.6);
+	COLOR = vec4(col, 1.0);
+}
+"
+
+
+# --- Announcements -----------------------------------------------------------------
+
+## A headline under the score bar that fades after a few seconds.
+func show_banner(head: String, sub: String, color: Color) -> void:
+	_banner_head.text = head
+	_banner_head.add_theme_color_override("font_color", color)
+	_banner_sub.text = sub
+	_banner_sub.visible = sub != ""
+	if _banner_tween != null:
+		_banner_tween.kill()
+	_banner.modulate.a = 0.0
+	_banner_tween = create_tween()
+	_banner_tween.tween_property(_banner, "modulate:a", 1.0, 0.12)
+	_banner_tween.tween_interval(2.8)
+	_banner_tween.tween_property(_banner, "modulate:a", 0.0, 0.6)
+
+
+## One BBCode line in the kill feed, top right. Lines expire on their own.
+func add_feed(bbcode: String) -> void:
+	var line := RichTextLabel.new()
+	line.bbcode_enabled = true
+	line.fit_content = true
+	line.scroll_active = false
+	line.autowrap_mode = TextServer.AUTOWRAP_OFF
+	line.custom_minimum_size = Vector2(380, 0)
+	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	line.add_theme_font_size_override("normal_font_size", 14)
+	line.add_theme_constant_override("outline_size", 5)
+	line.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	line.text = "[right]%s[/right]" % bbcode
+	_feed.add_child(line)
+	while _feed.get_child_count() > 5:
+		var oldest := _feed.get_child(0)
+		_feed.remove_child(oldest)
+		oldest.queue_free()
+	var tw := line.create_tween()
+	tw.tween_interval(7.0)
+	tw.tween_property(line, "modulate:a", 0.0, 0.8)
+	tw.tween_callback(line.queue_free)
+
+
+## The player pressed an ability that cannot be cast: its tile flashes red.
+func deny(slot: int) -> void:
+	_abilities[slot].flash = 1.0
+	_abilities[slot].flash_color = Color(1.0, 0.3, 0.25)
+
+
+# --- Menu (Esc) --------------------------------------------------------------------
+
+## Options, the list of keys and the way out. The match keeps running behind it.
+func _build_menu(root: Control) -> void:
+	_menu = Control.new()
+	_menu.theme = Style.theme()
+	_menu.visible = false
+	root.add_child(_menu)
+	_menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var dim := ColorRect.new()
+	dim.color = Color(0.0, 0.0, 0.02, 0.6)
+	_menu.add_child(dim)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var center := CenterContainer.new()
+	_menu.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var panel := PanelContainer.new()
+	center.add_child(panel)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 14)
+	panel.add_child(col)
+	col.add_child(Style.label("MENU", 26, Style.ACCENT))
+	var halves := HBoxContainer.new()
+	halves.add_theme_constant_override("separation", 24)
+	col.add_child(halves)
+	halves.add_child(Options.new())
+	halves.add_child(VSeparator.new())
+	var keys := VBoxContainer.new()
+	keys.add_theme_constant_override("separation", 8)
+	halves.add_child(keys)
+	keys.add_child(Style.heading("Keys"))
+	keys.add_child(Style.controls())
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	col.add_child(row)
+	_leave = Button.new()
+	_leave.focus_mode = Control.FOCUS_NONE
+	_leave.pressed.connect(_leave_pressed)
+	row.add_child(_leave)
+	var gap := Control.new()
+	gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(gap)
+	var resume := Button.new()
+	resume.text = "Back to the match"
+	resume.focus_mode = Control.FOCUS_NONE
+	Style.primary(resume)
+	resume.pressed.connect(_set_menu.bind(false))
+	row.add_child(resume)
+
+
+func _set_menu(open: bool) -> void:
+	menu_open = open
+	_menu.visible = open
+	_leave_armed = false
+	_leave.text = "End the match for everyone" if multiplayer.is_server() else "Leave the match"
+	if open:
+		_shop.visible = false
+		match_node.aim_slot = -1
+
+
+## Leaving takes two clicks, so a slip of the mouse does not end a match.
+func _leave_pressed() -> void:
+	if not _leave_armed:
+		_leave_armed = true
+		_leave.text = "Click again to confirm"
+		return
+	Net.quit_session()
 
 
 # --- Construction ----------------------------------------------------------------
@@ -156,10 +387,26 @@ func _build_top(root: Control) -> void:
 	_cam_note.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 108)
 	_cam_note.grow_horizontal = Control.GROW_DIRECTION_BOTH
 
+	_banner = VBoxContainer.new()
+	_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_banner.add_theme_constant_override("separation", -2)
+	_banner.modulate.a = 0.0
+	root.add_child(_banner)
+	_banner.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 134)
+	_banner.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_banner_head = _label("", 30)
+	_banner_sub = _label("", 17, Color(1, 1, 1, 0.9))
+	for label: Label in [_banner_head, _banner_sub]:
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		label.add_theme_constant_override("outline_size", 8)
+		label.add_theme_color_override("font_outline_color", Color.BLACK)
+		_banner.add_child(label)
+
 
 ## Bottom centre: who you are, bars and abilities, items and gold.
 func _build_panel(root: Control) -> void:
 	var panel := _panel()
+	_hero_panel = panel
 	root.add_child(panel)
 	panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, 10)
 	panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
@@ -214,12 +461,11 @@ func _build_panel(root: Control) -> void:
 	for key in ["Q", "W", "E", "R"]:
 		var tile := Tile.new()
 		tile.key = key
-		tile.title_size = 10
-		tile.custom_minimum_size = Vector2(0, 50)
+		tile.custom_minimum_size = Vector2(0, 58)
 		tile.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		cast.add_child(tile)
-		tile.mouse_entered.connect(func(): _hover = _abilities.find(tile))
-		tile.mouse_exited.connect(func(): if _hover == _abilities.find(tile): _hover = -1)
+		tile.mouse_entered.connect(func(): hover_slot = _abilities.find(tile))
+		tile.mouse_exited.connect(func(): if hover_slot == _abilities.find(tile): hover_slot = -1)
 		_abilities.append(tile)
 
 	# Right: item slots, gold, shop button.
@@ -257,11 +503,12 @@ func _build_shop(root: Control) -> void:
 	_shop = _panel()
 	_shop.visible = false
 	root.add_child(_shop)
-	_shop.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT, Control.PRESET_MODE_MINSIZE, 12)
-	_shop.grow_vertical = Control.GROW_DIRECTION_BOTH
+	# Top left, so that even with every item listed it ends above the hero panel.
+	_shop.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT, Control.PRESET_MODE_MINSIZE, 12)
+	_shop.offset_top = 36.0
 	var col := VBoxContainer.new()
 	col.custom_minimum_size = Vector2(350, 0)
-	col.add_theme_constant_override("separation", 5)
+	col.add_theme_constant_override("separation", 4)
 	_shop.add_child(col)
 	var head := HBoxContainer.new()
 	col.add_child(head)
@@ -352,10 +599,19 @@ func _bar_text(bar: ProgressBar, font_size: int) -> Label:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_B:
+		if event.keycode == KEY_B and not menu_open:
 			_toggle_shop()
-		elif event.keycode == KEY_ESCAPE and _shop.visible:
-			_shop.visible = false
+		elif event.keycode == KEY_ESCAPE:
+			# Esc backs out of whatever is in the way first, then opens the menu.
+			if menu_open:
+				_set_menu(false)
+			elif match_node.aim_slot >= 0:
+				match_node.aim_slot = -1
+			elif _shop.visible:
+				_shop.visible = false
+			else:
+				_set_menu(true)
+			get_viewport().set_input_as_handled()
 
 
 func _toggle_shop() -> void:
@@ -377,14 +633,19 @@ func _slot_clicked(button: int, slot: int) -> void:
 
 # --- Per-frame refresh ---------------------------------------------------------------
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	var mult := Voice.my_multiplier()
 	_yell.value = mult
 	_yell_text.text = "YELL  x%.1f" % mult
+	_fps.visible = Prefs.get_value("show_fps")
 	_fps.text = "%d FPS" % Engine.get_frames_per_second()
 	_cam_note.visible = match_node.free_cam
-	_board.visible = Input.is_key_pressed(KEY_TAB) or match_node.over
+	_board.visible = Input.is_key_pressed(KEY_TAB) or match_node.over or _board_forced
 	_center.visible = not _board.visible  # the board carries the result itself
+	# Once the match is decided, the result has the screen to itself.
+	_hero_panel.visible = not match_node.over
+	if match_node.over:
+		_shop.visible = false
 	if _board.visible:
 		_refresh_board()
 	_range.set_pressed_no_signal(match_node.show_range)
@@ -410,6 +671,17 @@ func _process(_delta: float) -> void:
 	if hero == null:
 		return
 
+	# Screen effect: grey while dead, red edges that pulse when badly hurt.
+	var hurt := 0.0
+	if not hero.dead and not match_node.over:
+		hurt = clampf((0.35 - hero.hp / hero.max_hp) / 0.35, 0.0, 1.0)
+		hurt *= 0.75 + 0.25 * sin(Time.get_ticks_msec() / 160.0)
+	_veil_dead = move_toward(_veil_dead, 1.0 if hero.dead and not match_node.over else 0.0, delta * 2.5)
+	_veil.visible = hurt > 0.0 or _veil_dead > 0.0
+	if _veil.visible:
+		_veil.material.set_shader_parameter("danger", hurt)
+		_veil.material.set_shader_parameter("dead", _veil_dead)
+
 	_kda.text = "%d kills    %d deaths    %d minions" % [hero.kills, hero.deaths, hero.cs]
 	_name.text = "%s  Lv %d" % [hero.def["name"], hero.level]
 	var capped: bool = hero.level >= Tune.MAX_LEVEL
@@ -426,9 +698,9 @@ func _process(_delta: float) -> void:
 	_mana.max_value = hero.max_mana
 	_mana.value = hero.mana
 	_mana_text.text = "%d / %d" % [hero.mana, hero.max_mana]
-	_info.visible = _hover >= 0
-	if _hover >= 0:
-		var about := _ability_text(hero, _hover)
+	_info.visible = hover_slot >= 0 and not menu_open
+	if hover_slot >= 0:
+		var about := _ability_text(hero, hover_slot)
 		if _info_text.text != about:
 			_info_text.text = about
 	_gold.text = "%d g" % hero.gold
@@ -438,13 +710,22 @@ func _process(_delta: float) -> void:
 		var spec := hero.ability(slot)
 		var left: float = hero.cds[slot]
 		var locked: bool = hero.level < spec.get("level", 1)
-		tile.title = spec["name"]
-		tile.cover = 1.0 if locked else left / hero.cooldown(slot)
-		tile.big = ("Lv %d" % spec["level"]) if locked else ("%.1f" % left if left > 0.0 else "")
 		var short: bool = hero.mana < spec["mana"]
+		tile.icon = spec["type"]
+		tile.icon_color = Color(hero.def["accent"], 0.35 if locked or short else 0.95)
+		tile.cover = 1.0 if locked else left / hero.cooldown(slot)
+		tile.big = ("Lv %d" % spec["level"]) if locked else (("%d" % ceili(left) if left >= 1.0 else "%.1f" % left) if left > 0.0 else "")
 		tile.corner = "%d" % spec["mana"]
 		tile.corner_color = Color(1.0, 0.45, 0.4) if short else Color(0.45, 0.7, 1.0)
 		tile.fill = Color(0.2, 0.1, 0.12) if short else Color(0.13, 0.14, 0.18)
+		tile.armed = slot == match_node.aim_slot
+		# A white blink the moment an ability comes off cooldown.
+		var ready_now: bool = left <= 0.0 and not locked
+		if ready_now and not _was_ready[slot] and not hero.dead:
+			tile.flash = 1.0
+			tile.flash_color = Color.WHITE
+		_was_ready[slot] = ready_now
+		tile.flash = maxf(0.0, tile.flash - delta * 3.0)
 		tile.queue_redraw()
 
 	var open := hero.can_shop()
@@ -495,7 +776,7 @@ func _build_info(root: Control) -> void:
 	_info.visible = false
 	_info.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_info)
-	_info.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, 178)
+	_info.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, 188)
 	_info.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_info.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_info_text = RichTextLabel.new()
@@ -587,7 +868,7 @@ func _build_board(root: Control) -> void:
 	_board.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	_board.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_board.grow_vertical = Control.GROW_DIRECTION_BOTH
-	_board.position.y -= 30.0  # sit above the hero panel
+	_board.position.y -= 44.0  # sit above the hero panel
 	_board_text = RichTextLabel.new()
 	_board_text.bbcode_enabled = true
 	_board_text.fit_content = true
@@ -613,7 +894,7 @@ func _refresh_board() -> void:
 			if not (u is Hero) or u.team != team:
 				continue
 			kills += u.kills
-			var who := str(Net.players.get(u.peer_id, {}).get("name", "Player"))
+			var who := str(Net.players.get(u.peer_id, {}).get("name", "Player")).replace("[", "[lb]")
 			if u.dead:
 				who += "  (%d s)" % ceili(u.respawn_left)
 			var held := PackedStringArray()
@@ -633,5 +914,7 @@ func _refresh_board() -> void:
 			text += cell % ["#9aa0ad", title]
 		text += rows
 	text += "[/table]"
+	if match_node.over:
+		text += "\n[center][color=#9aa0ad]Back to the lobby in %d[/color][/center]" % ceili(match_node.over_left)
 	if _board_text.text != text:
 		_board_text.text = text

@@ -122,7 +122,7 @@ static func _forest(half: float) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4321
 	var reach := half + 24.0
-	for i in 1500:
+	for i in int(1500 * Tune.MAP_SCALE * Tune.MAP_SCALE):
 		var p := Vector3(rng.randf_range(-reach, reach), 0, rng.randf_range(-reach, reach))
 		var size := rng.randf_range(0.7, 1.5)
 		var inside := absf(p.x) < half and absf(p.z) < half
@@ -145,7 +145,7 @@ static func _tufts(m: Dictionary, half: float) -> void:
 	tuft.radius = 0.16
 	tuft.height = 0.2
 	var colors := [Color(0.95, 0.9, 0.4), Color(0.9, 0.5, 0.6), Color(0.85, 0.85, 0.95), Color(0.3, 0.55, 0.2)]
-	for i in 2600:
+	for i in int(2600 * Tune.MAP_SCALE * Tune.MAP_SCALE):
 		var p := Vector3(rng.randf_range(-half, half), 0.08, rng.randf_range(-half, half))
 		if not Tune.walkable(p, -0.8) or Tune.path_dist(p, m["river"]["pts"]) < m["river"]["half"] + 1.0:
 			continue

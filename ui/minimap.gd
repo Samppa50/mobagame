@@ -112,6 +112,6 @@ func _draw() -> void:
 					draw_circle(p, 5.0, c.lightened(0.15))
 	# Where the main camera is looking.
 	if me != null:
-		var view := Vector2(56.0, 30.0) * _scale
+		var view: Vector2 = Vector2(56.0, 30.0) * _scale * match_node.zoom
 		var centre := to_map(match_node.cam_focus)
 		draw_rect(Rect2(centre - view * 0.5, view).intersection(Rect2(Vector2.ZERO, size)), Color(1, 1, 1, 0.5), false, 1.0)

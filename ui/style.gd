@@ -55,6 +55,13 @@ static func theme() -> Theme:
 	t.set_stylebox("pressed", "Button", pressed)
 	t.set_stylebox("hover_pressed", "Button", pressed)
 	t.set_stylebox("disabled", "Button", disabled)
+	# A checkbox is a line of text with a tick, not a button-shaped slab.
+	var bare := StyleBoxEmpty.new()
+	bare.set_content_margin_all(3.0)
+	for state in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
+		t.set_stylebox(state, "CheckBox", bare)
+	t.set_color("font_pressed_color", "CheckBox", TEXT)
+	t.set_color("font_hover_pressed_color", "CheckBox", Color.WHITE)
 
 	t.set_stylebox("panel", "PanelContainer", box(PANEL, EDGE, 10, 16.0))
 
@@ -76,7 +83,44 @@ static func theme() -> Theme:
 	var line := StyleBoxLine.new()
 	line.color = EDGE
 	t.set_stylebox("separator", "HSeparator", line)
+
+	var groove := box(INSET, EDGE, 3, 0.0)
+	groove.content_margin_top = 3.0
+	groove.content_margin_bottom = 3.0
+	t.set_stylebox("slider", "HSlider", groove)
+	t.set_stylebox("grabber_area", "HSlider", box(ACCENT.darkened(0.25), Color.TRANSPARENT, 3, 0.0, 0))
+	t.set_stylebox("grabber_area_highlight", "HSlider", box(ACCENT, Color.TRANSPARENT, 3, 0.0, 0))
+
+	t.set_stylebox("panel", "TooltipPanel", box(Color(0.05, 0.06, 0.09, 0.96), EDGE, 6, 8.0))
+	t.set_color("font_color", "TooltipLabel", TEXT)
 	return t
+
+
+## The keys, listed in "How to play" and in the in-match menu.
+const CONTROLS := [
+	["Right-click", "Move, or attack the enemy under the cursor"],
+	["Q  W  E  R", "Abilities: hold to aim, release to cast"],
+	["S", "Stop"],
+	["B", "Shop (at your fountain, or while waiting to respawn)"],
+	["Tab", "Scoreboard"],
+	["X", "Show your attack range"],
+	["Y", "Free camera (arrows or screen edge to pan, Space to return)"],
+	["Mouse wheel", "Zoom"],
+	["Esc", "Menu"],
+	["F11", "Fullscreen"],
+]
+
+
+## The list of keys as a two-column grid.
+static func controls() -> Control:
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 18)
+	grid.add_theme_constant_override("v_separation", 5)
+	for row: Array in CONTROLS:
+		grid.add_child(label(row[0], 14, ACCENT))
+		grid.add_child(label(row[1], 14))
+	return grid
 
 
 static func label(text: String, font_size := 15, color := TEXT) -> Label:
@@ -107,6 +151,56 @@ static func primary(button: Button, color := ACCENT) -> void:
 	button.add_theme_stylebox_override("pressed", pressed)
 	for key in ["font_color", "font_hover_color", "font_pressed_color"]:
 		button.add_theme_color_override(key, Color(0.08, 0.06, 0.02))
+
+
+## A titled panel over a dimmed screen, with a Close button. Esc closes it too.
+## Add it to a Control that carries the menu theme.
+class Modal extends Control:
+	signal closed
+
+	var _title := ""
+	var _content: Control
+
+	func _init(title: String, content: Control) -> void:
+		_title = title
+		_content = content
+
+	func _ready() -> void:
+		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		var dim := ColorRect.new()
+		dim.color = Color(0.0, 0.0, 0.02, 0.72)
+		add_child(dim)
+		dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		var center := CenterContainer.new()
+		add_child(center)
+		center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		var panel := PanelContainer.new()
+		center.add_child(panel)
+		var col := VBoxContainer.new()
+		col.add_theme_constant_override("separation", 12)
+		panel.add_child(col)
+		var title := Label.new()
+		title.text = _title
+		title.add_theme_font_size_override("font_size", 26)
+		title.add_theme_color_override("font_color", ACCENT)
+		col.add_child(title)
+		col.add_child(_content)
+		var done := Button.new()
+		done.text = "Close"
+		done.size_flags_horizontal = Control.SIZE_SHRINK_END
+		done.pressed.connect(close)
+		col.add_child(done)
+		modulate.a = 0.0
+		create_tween().tween_property(self, "modulate:a", 1.0, 0.12)
+
+	func close() -> void:
+		closed.emit()
+		queue_free()
+
+	func _unhandled_input(event: InputEvent) -> void:
+		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+			get_viewport().set_input_as_handled()
+			close()
 
 
 ## Full-screen background: a dusk gradient with a slow equaliser along the

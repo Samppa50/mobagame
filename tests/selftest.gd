@@ -36,6 +36,7 @@ func run_client(m: Node) -> void:
 	var host_hero: Hero = m.hero_for(1)
 	print("SELFTEST client: over=%s winner=%d my_team=%d host hero level=%d max_hp=%.0f" % [
 		m.over, m.winner, Net.my_team(), host_hero.level, host_hero.max_hp])
+	print("SELFTEST client: announcements received: feed lines=%d banner='%s'" % [m.hud._feed.get_child_count(), m.hud._banner_head.text])
 
 
 ## Solo host (--autostart=1): cast both abilities of the picked hero.
@@ -53,6 +54,27 @@ func run_kit(m: Node) -> void:
 		if peak < 1500:
 			quiet.append(sound)
 	check("sound effects are synthesised", Sfx._streams.size() >= 20 and quiet.is_empty(), "%d sounds, silent: %s" % [Sfx._streams.size(), ", ".join(quiet)])
+	# Settings: every key has a value of the right type, and each kind of
+	# sound has its own bus to be turned down on.
+	var typed := true
+	for key: String in Prefs.DEFAULTS:
+		typed = typed and typeof(Prefs.get_value(key)) == typeof(Prefs.DEFAULTS[key])
+	check("settings load with the right types", typed)
+	check("audio buses exist", AudioServer.get_bus_index("SFX") != -1 and AudioServer.get_bus_index("Voice") != -1 and AudioServer.get_bus_index("Music") != -1)
+	# The aim preview can be built for every ability of this hero.
+	var previews := true
+	for slot in Tune.SLOTS.size():
+		m.aim_slot = slot
+		m._update_aim(hero)
+		previews = previews and m._aim_root != null and m._aim_shown == slot
+	m.aim_slot = -1
+	m._update_aim(hero)
+	check("every ability has an aim preview", previews and m._aim_root == null)
+	# Stop: a walking hero stands still again.
+	hero.cmd_move(hero.position + Tune.forward(hero.team) * 6.0)
+	var walking := not hero.idle()
+	hero.cmd_stop()
+	check("the stop command halts the hero", walking and hero.idle())
 	var dummy: Unit = m.host_spawn("minion", 1 - hero.team, hero.position + Tune.forward(hero.team) * 4.0)
 	dummy.max_hp = 5000.0
 	dummy.hp = 5000.0
@@ -124,7 +146,7 @@ func run_bots(m: Node) -> void:
 			bots.append(u)
 	check("every bot has a hero", bots.size() == Net.players.size() - 1, "%d" % bots.size())
 	var lanes := {}
-	for stage in [60, 180, 420, 900]:
+	for stage in [90, 180, 420, 900, 1500]:
 		while m.clock < stage and not m.over and is_instance_valid(m) and m.is_inside_tree():
 			await tree.create_timer(2.0).timeout
 			for h: Hero in bots:
@@ -138,16 +160,22 @@ func run_bots(m: Node) -> void:
 			print("SELFTEST   %-7s %-9s lane %d  lvl %2d  %d/%d/%d  gold %4d  items %s  hp %d/%d%s" % [
 				Tune.team_name(h.team), h.def["name"], h._brain._lane, h.level, h.kills, h.deaths, h.cs,
 				h.gold, h.items, h.hp, h.max_hp, "  (dead)" if h.dead else ""])
-		if stage == 60:
+		# (90 s, not 60: on the enlarged maps a bot sent home hurt before the first
+		# minion falls needs that long to walk back to its lane.)
+		if stage == 90:
 			var busy := true
-			var shopped := true
 			for h: Hero in bots:
 				busy = busy and (h.xp > 0.0 or h.level > 1)
-				shopped = shopped and not h.items.is_empty()
-			check("every bot has earned experience in the first minute", busy)
-			check("every bot has bought an item", shopped)
+			check("every bot has earned experience in the first 90 seconds", busy)
 			if bots.size() >= 6:
 				check("bots spread over every lane", lanes.size() == Tune.map()["lanes"].size() * 2, str(lanes.keys()))
+		if stage == 180:
+			# (Not at 60 s: a bot whose first item costs more than its starting
+			# gold has to earn the rest and walk home across the map first.)
+			var shopped := true
+			for h: Hero in bots:
+				shopped = shopped and not h.items.is_empty()
+			check("every bot has bought an item by the third minute", shopped)
 		if m.over:
 			break
 	check("the bots finish the match", m.over, "winner %d at %d s" % [m.winner, m.clock])
@@ -183,6 +211,7 @@ func run(m: Node) -> void:
 	# Fog of war (local to this peer) and regeneration, while both heroes
 	# still stand at their own fountains on opposite sides of the map.
 	check("distant enemy hero is hidden by fog", b.fogged and not a.fogged)
+	check("effects inside the fog are not shown", not m.seen(b.position) and m.seen(a.position))
 	# Vision is shared by the whole team: anything an ally sees, we see.
 	var scout: Unit = m.host_spawn("minion", a.team, b.position + Vector3(3, 0, 0))
 	await tree.process_frame
@@ -329,6 +358,8 @@ func run(m: Node) -> void:
 	purse = a.gold
 	m.deal_damage(a, b, 99999.0)
 	check("hero kill pays a bounty", a.gold == purse + Tune.GOLD_HERO and a.kills == 1 and b.deaths == 1 and b.dead, "+%d" % (a.gold - purse))
+	check("the kill is announced", m.hud._feed.get_child_count() == 1 and m.hud._banner_head.text.begins_with("You slew") \
+		and m.hud._banner_sub.text == "First blood!" and a.streak == 1 and b.streak == 0, m.hud._banner_head.text)
 	b.gold = 5000
 	b._respawn()
 
@@ -360,6 +391,12 @@ func run(m: Node) -> void:
 			lane_towers.append(u)
 	lane_towers.sort_custom(func(x: Unit, y: Unit) -> bool: return x.tier < y.tier)
 	var gate: Unit = lane_towers[0]
+	# A tower reaches further than any hero's basic attack can hit it from.
+	var outranged := PackedStringArray()
+	for d: Dictionary in Tune.HEROES:
+		if d["range"] + gate.radius >= Tune.TOWER_RANGE + a.radius:
+			outranged.append(d["name"])
+	check("no hero out-ranges a tower with basic attacks", outranged.is_empty(), ", ".join(outranged))
 	var far_side := gate.position + Vector3(4, 0, 0)
 	a.position = gate.position - Vector3(4, 0, 0)
 	a.cmd_move(far_side)
@@ -386,6 +423,17 @@ func run(m: Node) -> void:
 	check("tower beam ramps up over time", second > first * 1.3 and gate.heat > 0.4, "then %.0f, heat %.2f" % [second, gate.heat])
 	a.hp = a.max_hp
 
+	# Towers ignore abilities: area damage passes them by and a projectile
+	# flies straight through, while a basic attack still hurts.
+	var tower_hp: float = gate.hp
+	a._hit_around(8.0, 500.0)
+	m.host_fire_shot(a, (gate.position - a.position).normalized(), {"dmg": 500.0, "range": 12.0, "speed": 400.0, "radius": 1.0})
+	for i in 4:
+		await tree.physics_frame
+	check("towers ignore ability damage", is_equal_approx(gate.hp, tower_hp), "hp %.0f -> %.0f" % [tower_hp, gate.hp])
+	check("basic attacks still damage towers", m.deal_damage(a, gate, 10.0) > 0.0 and gate.hp < tower_hp)
+	a.hp = a.max_hp
+
 	# Inner towers wait for the outer one; the core waits for a whole lane.
 	check("core untargetable while towers stand", not core.targetable())
 	if lane_towers.size() > 1:
@@ -395,6 +443,7 @@ func run(m: Node) -> void:
 		await tree.process_frame
 		await tree.process_frame
 	check("core targetable after a lane's towers fall", core.targetable())
+	check("a fallen tower is announced", m.hud._banner_head.text == "Enemy tower destroyed", m.hud._banner_head.text)
 	m.deal_damage(a, core, 99999.0)
 	check("match over, host team wins", m.over and m.winner == a.team)
 	await _finish(tree)
